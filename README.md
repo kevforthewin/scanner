@@ -9,4 +9,5 @@ Foto aufnehmen → Blatt wird erkannt, entzerrt und aufgehellt → als PDF über
 - `npm install && npm test` – Tests
 - `npm start` – lokal unter http://localhost:8080
 
-Veröffentlichen: *Settings → Pages → Source: GitHub Actions*, dann Push auf `main`.
+Veröffentlichen: Das Repo bleibt privat. Netlify mit dem Repo verbinden, `netlify.toml` enthält alle Einstellungen;
+jeder Push auf `main` geht dann automatisch online.
