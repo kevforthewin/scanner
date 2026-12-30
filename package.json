@@ -1,0 +1,13 @@
+{
+  "name": "scanner",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "python3 -m http.server 8080 --directory app",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vitest": "2.1.8"
+  }
+}
