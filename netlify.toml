@@ -1,8 +1,0 @@
-[build]
-  publish = "app"
-
-# Nicht in Suchmaschinen aufnehmen
-[[headers]]
-  for = "/*"
-  [headers.values]
-    X-Robots-Tag = "noindex, nofollow"
