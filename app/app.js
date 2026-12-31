@@ -178,7 +178,7 @@ function drawLoupe(i) {
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, size, size);
   ctx.drawImage(canvas, corners[i].x * canvas.width - span / 2, corners[i].y * canvas.height - span / 2, span, span, 0, 0, size, size);
-  ctx.strokeStyle = '#3898ff';
+  ctx.strokeStyle = '#5aa9ff';
   ctx.lineWidth = 3;
   ctx.beginPath();
   ctx.moveTo(size / 2, size / 2 - 30); ctx.lineTo(size / 2, size / 2 + 30);
