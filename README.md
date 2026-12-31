@@ -5,6 +5,7 @@ Foto aufnehmen → Blatt wird erkannt, entzerrt und aufgehellt → als PDF über
 
 - `app/` – die komplette App, ohne Build und ohne Abhängigkeiten
   - `scan.js` – Blatterkennung, Entzerren, Aufhellen, PDF (getestet)
+  - `db.js` – gespeicherte Scans (IndexedDB, nur auf dem Gerät; getestet)
   - `app.js` – Oberfläche
 - `npm install && npm test` – Tests
 - `npm start` – lokal unter http://localhost:8080

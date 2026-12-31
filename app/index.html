@@ -17,6 +17,10 @@
 <body>
   <main id="start">
     <h1>Scanner</h1>
+    <section id="recent" aria-labelledby="recent-title" hidden>
+      <h2 id="recent-title">Letzte Scans</h2>
+      <ul id="scans"></ul>
+    </section>
     <label class="btn primary big">Foto aufnehmen<input type="file" accept="image/*" capture="environment" /></label>
     <label class="btn plain">Aus Fotos wählen<input type="file" accept="image/*" multiple /></label>
   </main>
@@ -50,7 +54,8 @@
 
   <main id="pages" hidden>
     <header>
-      <button id="new" class="btn plain">Neuer Scan</button>
+      <button id="back" class="btn plain">Zurück</button>
+      <button id="delete" class="btn plain">Löschen</button>
     </header>
     <div id="list"></div>
     <footer>
@@ -61,6 +66,16 @@
       </div>
     </footer>
   </main>
+
+  <template id="row">
+    <li><button><img alt="" /><span><b></b><small></small></span></button></li>
+  </template>
+  <template id="tile">
+    <div class="tile">
+      <button class="edit"><img alt="" /><span>Bearbeiten</span></button>
+      <div class="move"><button class="back">‹</button><span></span><button class="forward">›</button></div>
+    </div>
+  </template>
 
   <div id="busy" role="status" hidden>Einen Moment …</div>
   <script type="module" src="app.js"></script>

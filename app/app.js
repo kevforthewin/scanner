@@ -1,15 +1,17 @@
+import { deleteScan, listScans, loadPages, saveScan } from './db.js';
 import { brighten, buildPdf, detectPage, enhance, isUsableQuad, outputSize, warp } from './scan.js';
 
 const $ = (sel) => document.querySelector(sel);
 const MAX_PHOTO = 2600; // längste Seite in Pixeln; hält den Speicher auf dem iPhone im Rahmen
 const INSET = [{ x: 0.04, y: 0.04 }, { x: 0.96, y: 0.04 }, { x: 0.96, y: 0.96 }, { x: 0.04, y: 0.96 }];
 
-/** @type {{file: File, turns: number, corners: {x:number,y:number}[], mode: string, brightness: number, jpeg: Uint8Array, width: number, height: number, url: string}[]} */
+/** @type {{id: string, source: Uint8Array, type: string, thumb: string, turns: number, corners: {x:number,y:number}[], mode: string, brightness: number, jpeg: Uint8Array, width: number, height: number, url: string}[]} */
 let pages = [];
+let scan = null; // {id, name, updated, thumb, pageIds}; null, solange noch keine Seite fertig ist
 let queue = []; // noch nicht zugeschnittene Fotos
-let current = null; // {file, turns, corners, canvas, index} – index nur beim Bearbeiten einer fertigen Seite
+let current = null; // {source, type, turns, corners, canvas, index} – index nur beim Bearbeiten einer fertigen Seite
 let preview = null; // {photo, base, toned} in Bildschirmgröße: Foto, Pixel ohne Helligkeit, fertige Darstellung
-let shared = true;
+let unsaved = false; // Speichern fehlgeschlagen
 
 function show(id) {
   for (const main of document.querySelectorAll('main')) main.hidden = main.id !== id;
@@ -37,9 +39,9 @@ function release(canvas) {
 
 /* ---------- Foto laden ---------- */
 
-async function loadPhoto(file, turns) {
+async function loadPhoto({ source, type, turns }) {
   const img = new Image();
-  img.src = URL.createObjectURL(file);
+  img.src = URL.createObjectURL(new Blob([source], { type }));
   try {
     await img.decode();
     const scale = Math.min(1, MAX_PHOTO / Math.max(img.naturalWidth, img.naturalHeight));
@@ -73,7 +75,8 @@ function detect(canvas) {
 async function openCrop(next) {
   try {
     await busy(async () => {
-      const canvas = await loadPhoto(next.file, next.turns);
+      if (next.file) next = { source: new Uint8Array(await next.file.arrayBuffer()), type: next.file.type, turns: 0 };
+      const canvas = await loadPhoto(next);
       release(current?.canvas);
       current = { ...next, canvas, corners: next.corners ?? detect(canvas) ?? INSET.map((p) => ({ ...p })) };
     });
@@ -94,7 +97,7 @@ const settings = () => ({ mode: $('[name=mode]:checked').value, brightness: Numb
 function closeCrop() {
   release(current?.canvas);
   current = null;
-  if (queue.length) return openCrop({ file: queue.shift(), turns: 0 });
+  if (queue.length) return openCrop({ file: queue.shift() });
   renderPages();
 }
 
@@ -216,18 +219,24 @@ $('#rotate').addEventListener('click', () => {
   openCrop({ ...current, turns: (current.turns + 1) % 4, corners: [bl, tl, tr, br], ...settings() });
 });
 
-$('#cancel').addEventListener('click', () => {
+$('#cancel').addEventListener('click', async () => {
   if (current.index !== undefined) {
     if (!confirm('Diese Seite löschen?')) return;
-    URL.revokeObjectURL(pages[current.index].url);
-    pages.splice(current.index, 1);
-    shared = false;
+    const [gone] = pages.splice(current.index, 1);
+    URL.revokeObjectURL(gone.url);
+    if (pages.length) await save({ remove: [gone.id] });
+    else {
+      await deleteScan({ ...scan }).catch(() => alert('Löschen hat nicht geklappt. Bitte nochmal versuchen.'));
+      release(current.canvas);
+      current = null;
+      return closeScan();
+    }
   }
   closeCrop();
 });
 
 $('#done').addEventListener('click', async () => {
-  const { file, turns, corners, canvas, index } = current;
+  const { source, type, turns, corners, canvas, index } = current;
   const { mode, brightness } = settings();
   try {
     const page = await busy(async () => {
@@ -241,18 +250,28 @@ $('#done').addEventListener('click', async () => {
       const target = newCanvas(width, height);
       target.getContext('2d').putImageData(out, 0, 0);
       const blob = await new Promise((r) => target.toBlob(r, 'image/jpeg', 0.82));
+      const small = newCanvas(Math.max(1, Math.round((width * 160) / Math.max(width, height))), Math.max(1, Math.round((height * 160) / Math.max(width, height))));
+      small.getContext('2d').drawImage(target, 0, 0, small.width, small.height);
+      const thumb = small.toDataURL('image/jpeg', 0.7);
       release(target);
       if (!blob) throw new Error('JPEG fehlgeschlagen');
-      return { file, turns, corners, mode, brightness, width, height, jpeg: new Uint8Array(await blob.arrayBuffer()), url: URL.createObjectURL(blob) };
+      const id = index === undefined ? crypto.randomUUID() : pages[index].id;
+      return { id, source, type, thumb, turns, corners, mode, brightness, width, height, jpeg: new Uint8Array(await blob.arrayBuffer()), url: URL.createObjectURL(blob) };
     });
     if (index === undefined) {
-      if (!pages.length) $('#name').value = defaultName();
+      if (!scan) {
+        const others = await listScans().catch(() => []);
+        scan = { id: crypto.randomUUID(), name: defaultName(others.map((s) => s.name)) };
+        $('#name').value = scan.name;
+        navigator.storage?.persist?.().catch(() => undefined); // iOS bitten, nichts von selbst zu löschen
+      }
       pages.push(page);
     } else {
       URL.revokeObjectURL(pages[index].url);
       pages[index] = page;
     }
-    shared = false;
+    const { url, ...stored } = page;
+    await save({ put: [stored] });
   } catch {
     alert('Das hat nicht geklappt. Bitte nochmal versuchen.');
     return;
@@ -260,35 +279,94 @@ $('#done').addEventListener('click', async () => {
   closeCrop();
 });
 
-/* ---------- Seiten & Teilen ---------- */
+/* ---------- Seiten ---------- */
 
-function defaultName() {
+function defaultName(taken) {
   const d = new Date();
   const two = (n) => String(n).padStart(2, '0');
-  return `Scan ${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+  const base = `Scan ${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+  let name = base;
+  for (let n = 2; taken.includes(name); n++) name = `${base} (${n})`;
+  return name;
+}
+
+/** Speichert den aktuellen Stand. Klappt das nicht, bleibt der Scan offen und kann noch geteilt werden. */
+async function save(changes) {
+  Object.assign(scan, { updated: Date.now(), pageIds: pages.map((p) => p.id), thumb: pages[0].thumb });
+  try {
+    await saveScan({ ...scan }, changes);
+    unsaved = false;
+  } catch {
+    if (!unsaved) alert('Der Scan konnte nicht gespeichert werden, vielleicht ist der Speicher voll. Teile ihn, bevor du die App schließt.');
+    unsaved = true;
+  }
+}
+
+function closeScan() {
+  pages.forEach((p) => URL.revokeObjectURL(p.url));
+  pages = [];
+  scan = null;
+  unsaved = false;
+  return renderStart();
 }
 
 function renderPages() {
-  if (!pages.length) return show('start');
-  $('#list').classList.toggle('single', pages.length === 1);
-  $('#list').replaceChildren(...pages.map((page, index) => {
-    const button = document.createElement('button');
-    const img = Object.assign(new Image(), { src: page.url, alt: '' });
-    button.append(img, `Seite ${index + 1} bearbeiten`);
-    button.addEventListener('click', () => openCrop({ ...page, index }));
-    return button;
+  if (!pages.length) return renderStart();
+  const list = $('#list');
+  const scroll = list.scrollTop;
+  list.classList.toggle('single', pages.length === 1);
+  list.replaceChildren(...pages.map((page, index) => {
+    const tile = $('#tile').content.cloneNode(true);
+    const edit = tile.querySelector('.edit');
+    edit.querySelector('img').src = page.url;
+    edit.setAttribute('aria-label', `Seite ${index + 1} bearbeiten`);
+    edit.addEventListener('click', () => openCrop({ ...page, index }));
+    tile.querySelector('.move').hidden = pages.length === 1;
+    tile.querySelector('.move span').textContent = `Seite ${index + 1}`;
+    for (const [cls, step, dir] of [['.back', -1, 'nach vorn'], ['.forward', 1, 'nach hinten']]) {
+      const button = tile.querySelector(cls);
+      button.disabled = !pages[index + step];
+      button.setAttribute('aria-label', `Seite ${index + 1} ${dir}`);
+      button.addEventListener('click', () => movePage(index, index + step));
+    }
+    return tile;
   }));
   show('pages');
+  list.scrollTop = scroll;
 }
+
+function movePage(from, to) {
+  pages.splice(to, 0, ...pages.splice(from, 1));
+  renderPages();
+  save();
+}
+
+$('#name').addEventListener('input', () => {
+  scan.name = $('#name').value.trim() || 'Scan';
+  save();
+});
+
+$('#back').addEventListener('click', () => {
+  if (unsaved && !confirm('Dieser Scan ist nicht gespeichert. Trotzdem verwerfen?')) return;
+  closeScan();
+});
+
+$('#delete').addEventListener('click', async () => {
+  if (!confirm(`„${scan.name}“ löschen?`)) return;
+  try {
+    await deleteScan({ ...scan });
+  } catch {
+    return alert('Löschen hat nicht geklappt. Bitte nochmal versuchen.');
+  }
+  closeScan();
+});
 
 $('#share').addEventListener('click', async () => {
   // Bis navigator.share darf nichts gewartet werden, sonst blockt iOS das Teilen-Menü.
-  const name = $('#name').value.replace(/[\\/:*?"<>|]/g, '-').trim() || defaultName();
-  const file = new File([buildPdf(pages)], `${name}.pdf`, { type: 'application/pdf' });
+  const file = new File([buildPdf(pages)], `${scan.name.replace(/[\\/:*?"<>|]/g, '-')}.pdf`, { type: 'application/pdf' });
   if (navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file] });
-      shared = true;
     } catch (e) {
       if (e.name !== 'AbortError') alert('Teilen hat nicht geklappt. Bitte nochmal versuchen.');
     }
@@ -298,24 +376,47 @@ $('#share').addEventListener('click', async () => {
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: file.name });
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
-  shared = true;
 });
 
-$('#new').addEventListener('click', () => {
-  if (!shared && !confirm('Dieser Scan wurde noch nicht geteilt. Trotzdem verwerfen?')) return;
-  pages.forEach((p) => URL.revokeObjectURL(p.url));
-  pages = [];
-  shared = true;
+/* ---------- Letzte Scans ---------- */
+
+async function renderStart() {
+  const scans = await listScans().catch(() => []);
+  $('#recent').hidden = !scans.length;
+  $('#scans').replaceChildren(...scans.map((entry) => {
+    const row = $('#row').content.cloneNode(true);
+    row.querySelector('img').src = entry.thumb;
+    row.querySelector('b').textContent = entry.name;
+    const count = entry.pageIds.length;
+    row.querySelector('small').textContent = `${new Date(entry.updated).toLocaleDateString('de-DE')} · ${count} ${count === 1 ? 'Seite' : 'Seiten'}`;
+    row.querySelector('button').addEventListener('click', () => openScan(entry));
+    return row;
+  }));
+  show('start');
+}
+
+async function openScan(entry) {
+  try {
+    const stored = await loadPages(entry);
+    if (!stored.every(Boolean)) throw new Error('Seite fehlt');
+    pages = stored.map((p) => ({ ...p, url: URL.createObjectURL(new Blob([p.jpeg], { type: 'image/jpeg' })) }));
+  } catch {
+    return alert('Dieser Scan lässt sich nicht öffnen.');
+  }
+  scan = entry;
+  $('#name').value = scan.name;
+  $('#list').scrollTop = 0;
   renderPages();
-});
+}
 
 document.querySelectorAll('input[type=file]').forEach((input) => {
   input.addEventListener('change', () => {
     queue = [...input.files];
     input.value = ''; // dasselbe Foto darf nochmal gewählt werden
-    if (queue.length) openCrop({ file: queue.shift(), turns: 0 });
+    if (queue.length) openCrop({ file: queue.shift() });
   });
 });
 
 addEventListener('resize', layout);
 navigator.serviceWorker?.register('sw.js').catch(() => undefined);
+renderStart();

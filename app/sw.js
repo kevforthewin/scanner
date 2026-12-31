@@ -1,10 +1,10 @@
 // Offline-Start: sofort aus dem Cache, im Hintergrund aktualisieren.
 const CACHE = 'scanner';
-const FILES = ['./', 'app.js', 'scan.js', 'style.css', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
+const FILES = ['./', 'app.js', 'db.js', 'scan.js', 'style.css', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
   self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
 });
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 
