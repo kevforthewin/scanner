@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { buildPdf, detectPage, enhance, outputSize, trueAspect, warp } from '../app/scan.js';
+import { brighten, buildPdf, detectPage, enhance, outputSize, trueAspect, warp } from '../app/scan.js';
 
 /** Fotografiert ein Blatt (Breite × Höhe in m) mit einer Lochkamera, gekippt um tilt/roll. */
 function shoot({ w, h, pw = 0.21, ph = 0.297, tilt = 0, roll = 0, z = 0.42 }) {
@@ -89,6 +89,20 @@ it('enhance: Schatten werden weiß, Schrift bleibt dunkel', () => {
       expect(img.data[paper + c]).toBeGreaterThan(245);
       expect(img.data[ink + c]).toBeLessThan(80);
     }
+  }
+});
+
+it('brighten: hellt auf oder dunkelt ab, Schwarz und Weiß bleiben', () => {
+  const run = (level) => {
+    const img = { width: 3, height: 1, data: new Uint8ClampedArray([0, 0, 0, 255, 128, 128, 128, 255, 255, 255, 255, 255]) };
+    brighten(img, level);
+    return [img.data[0], img.data[4], img.data[8], img.data[7]];
+  };
+  expect(run(0)).toEqual([0, 128, 255, 255]);
+  for (const level of [-5, 5]) {
+    const [black, mid, white, alpha] = run(level);
+    expect([black, white, alpha]).toEqual([0, 255, 255]);
+    expect(Math.sign(mid - 128)).toBe(Math.sign(level));
   }
 });
 

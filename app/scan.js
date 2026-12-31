@@ -334,6 +334,22 @@ export function enhance(img) {
   }
 }
 
+/**
+ * Helligkeit von -5 (dunkler) bis 5 (heller), 0 ändert nichts. Ändert `img` direkt.
+ * Schwarz und Weiß bleiben gleich, nur die Töne dazwischen verschieben sich.
+ */
+export function brighten(img, level) {
+  if (!level) return;
+  const gamma = 2 ** (-level * 0.3);
+  const lut = Uint8ClampedArray.from({ length: 256 }, (_, v) => Math.round(255 * (v / 255) ** gamma));
+  const { data } = img;
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = lut[data[i]];
+    data[i + 1] = lut[data[i + 1]];
+    data[i + 2] = lut[data[i + 2]];
+  }
+}
+
 /* ---------- PDF ---------- */
 
 /** pages: [{jpeg: Uint8Array, width, height}] → fertige PDF-Datei als Uint8Array. Eine Seite je Bild. */

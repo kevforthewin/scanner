@@ -1,13 +1,14 @@
-import { buildPdf, detectPage, enhance, isUsableQuad, outputSize, warp } from './scan.js';
+import { brighten, buildPdf, detectPage, enhance, isUsableQuad, outputSize, warp } from './scan.js';
 
 const $ = (sel) => document.querySelector(sel);
 const MAX_PHOTO = 2600; // längste Seite in Pixeln; hält den Speicher auf dem iPhone im Rahmen
 const INSET = [{ x: 0.04, y: 0.04 }, { x: 0.96, y: 0.04 }, { x: 0.96, y: 0.96 }, { x: 0.04, y: 0.96 }];
 
-/** @type {{file: File, turns: number, corners: {x:number,y:number}[], mode: string, jpeg: Uint8Array, width: number, height: number, url: string}[]} */
+/** @type {{file: File, turns: number, corners: {x:number,y:number}[], mode: string, brightness: number, jpeg: Uint8Array, width: number, height: number, url: string}[]} */
 let pages = [];
 let queue = []; // noch nicht zugeschnittene Fotos
 let current = null; // {file, turns, corners, canvas, index} – index nur beim Bearbeiten einer fertigen Seite
+let preview = null; // {photo, base, toned} in Bildschirmgröße: Foto, Pixel ohne Helligkeit, fertige Darstellung
 let shared = true;
 
 function show(id) {
@@ -81,10 +82,13 @@ async function openCrop(next) {
     return closeCrop();
   }
   $(`[name=mode][value=${next.mode ?? 'doc'}]`).checked = true;
+  $('#brightness').value = next.brightness ?? 0;
   $('#cancel').textContent = next.index === undefined ? 'Abbrechen' : 'Seite löschen';
   show('crop');
   layout();
 }
+
+const settings = () => ({ mode: $('[name=mode]:checked').value, brightness: Number($('#brightness').value) });
 
 /** Nächstes wartendes Foto, sonst Übersicht. */
 function closeCrop() {
@@ -104,13 +108,45 @@ function layout() {
   $('#photo').style.width = `${w}px`;
   $('#photo').style.height = `${h}px`;
   const view = $('#view');
-  view.width = Math.round(w * devicePixelRatio);
-  view.height = Math.round(h * devicePixelRatio);
-  view.getContext('2d').drawImage(canvas, 0, 0, view.width, view.height);
+  const density = Math.min(2, devicePixelRatio);
+  view.width = Math.round(w * density);
+  view.height = Math.round(h * density);
+  release(preview?.photo);
+  release(preview?.toned);
+  preview = { photo: newCanvas(view.width, view.height), toned: newCanvas(view.width, view.height) };
+  pixels(preview.photo).drawImage(canvas, 0, 0, view.width, view.height);
+  updateMode();
+}
+
+function updateMode() {
+  const { photo } = preview;
+  preview.base = pixels(photo).getImageData(0, 0, photo.width, photo.height);
+  if (settings().mode === 'doc') enhance(preview.base);
+  updateBrightness();
+}
+
+function updateBrightness() {
+  const { base, toned } = preview;
+  const img = new ImageData(new Uint8ClampedArray(base.data), base.width, base.height);
+  brighten(img, settings().brightness);
+  pixels(toned).putImageData(img, 0, 0);
   drawCorners();
 }
 
+for (const input of document.querySelectorAll('[name=mode]')) input.addEventListener('change', updateMode);
+$('#brightness').addEventListener('input', updateBrightness);
+
+/** Zeichnet Eckpunkte und Foto; innerhalb des Rahmens so, wie die Seite am Ende aussieht. */
 function drawCorners() {
+  const view = $('#view');
+  const ctx = view.getContext('2d');
+  ctx.drawImage(preview.photo, 0, 0);
+  ctx.save();
+  ctx.beginPath();
+  for (const p of current.corners) ctx.lineTo(p.x * view.width, p.y * view.height);
+  ctx.clip();
+  ctx.drawImage(preview.toned, 0, 0);
+  ctx.restore();
   const photo = $('#photo');
   const w = photo.clientWidth, h = photo.clientHeight;
   document.querySelectorAll('.corner').forEach((el, i) => {
@@ -177,7 +213,7 @@ document.querySelectorAll('.corner').forEach((el, i) => {
 $('#rotate').addEventListener('click', () => {
   // Ecken mitdrehen (90° im Uhrzeigersinn), oben-links bleibt vorn
   const [tl, tr, br, bl] = current.corners.map((p) => ({ x: 1 - p.y, y: p.x }));
-  openCrop({ ...current, turns: (current.turns + 1) % 4, corners: [bl, tl, tr, br], mode: $('[name=mode]:checked').value });
+  openCrop({ ...current, turns: (current.turns + 1) % 4, corners: [bl, tl, tr, br], ...settings() });
 });
 
 $('#cancel').addEventListener('click', () => {
@@ -192,7 +228,7 @@ $('#cancel').addEventListener('click', () => {
 
 $('#done').addEventListener('click', async () => {
   const { file, turns, corners, canvas, index } = current;
-  const mode = $('[name=mode]:checked').value;
+  const { mode, brightness } = settings();
   try {
     const page = await busy(async () => {
       const src = pixels(canvas).getImageData(0, 0, canvas.width, canvas.height);
@@ -201,12 +237,13 @@ $('#done').addEventListener('click', async () => {
       const out = new ImageData(width, height);
       warp(src, quad, out);
       if (mode === 'doc') enhance(out);
+      brighten(out, brightness);
       const target = newCanvas(width, height);
       target.getContext('2d').putImageData(out, 0, 0);
       const blob = await new Promise((r) => target.toBlob(r, 'image/jpeg', 0.82));
       release(target);
       if (!blob) throw new Error('JPEG fehlgeschlagen');
-      return { file, turns, corners, mode, width, height, jpeg: new Uint8Array(await blob.arrayBuffer()), url: URL.createObjectURL(blob) };
+      return { file, turns, corners, mode, brightness, width, height, jpeg: new Uint8Array(await blob.arrayBuffer()), url: URL.createObjectURL(blob) };
     });
     if (index === undefined) {
       if (!pages.length) $('#name').value = defaultName();
